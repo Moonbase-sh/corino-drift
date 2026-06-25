@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+    branches: [main, lansing]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-macos:
+    name: macOS (VST3 / AU / Standalone)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive   # moonbase-cpp is public — no token needed
+      - name: Install Ninja
+        run: brew install ninja
+      - name: Configure
+        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build --config Release
+      - name: Upload artefacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: DRIFT-macos
+          path: build/DRIFT_artefacts/Release/
+
+  build-windows:
+    name: Windows (VST3 / Standalone)
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Configure
+        run: cmake -B build -G "Visual Studio 17 2022" -A x64
+      - name: Build
+        run: cmake --build build --config Release
+      - name: Upload artefacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: DRIFT-windows
+          path: build/DRIFT_artefacts/Release/
+
+  build-linux:
+    name: Linux (VST3 / Standalone)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build pkg-config libssl-dev \
+            libasound2-dev libfreetype-dev libfontconfig1-dev \
+            libx11-dev libxcomposite-dev libxcursor-dev libxext-dev \
+            libxinerama-dev libxrandr-dev libxrender-dev libgl1-mesa-dev \
+            libcurl4-openssl-dev
+      - name: Configure
+        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build --config Release
+      - name: Upload artefacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: DRIFT-linux
+          path: build/DRIFT_artefacts/Release/

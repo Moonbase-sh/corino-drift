@@ -1,0 +1,4 @@
+[submodule "external/moonbase-cpp"]
+	path = external/moonbase-cpp
+	url = https://github.com/Moonbase-sh/moonbase-cpp.git
+	branch = main
