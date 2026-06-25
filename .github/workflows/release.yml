@@ -1,0 +1,205 @@
+name: Release
+
+# Builds DRIFT and uploads it to the Moonbase tenant as a new product release.
+# Mirrors corino-halo's release workflow, adapted for a plugin (it ships VST3 +
+# AU + Standalone in a zip rather than a single app/exe).
+#
+# Triggered by:
+#   - pushing a semver tag `vX.Y.Z` (creates the release named X.Y.Z), or
+#   - running the workflow manually from the Actions tab, supplying the version.
+#
+# Required repository secret:
+#   MOONBASE_API_KEY — Merchant API key from the tenant's account settings.
+#
+# Recipe: https://moonbase.sh/docs/guides/github-actions-product-releases/
+#   1. prepare upload          → POST /api/downloads/prepare
+#   2. upload binary           → PUT  <returned signed URL>
+#   3. publish a new release   → POST /api/products/<id>/releases/new
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Semver version (e.g. 1.2.3). Used only when run manually.'
+        required: true
+        type: string
+      publish_immediately:
+        description: 'Publish to the storefront straight away?'
+        required: false
+        default: true
+        type: boolean
+
+env:
+  # The tenant the binary is published to. Matches the config in src/Licensing.h —
+  # change in both places to point at a different environment.
+  MOONBASE_TENANT_HOST: corino-demo.moonbase.sh
+  MOONBASE_PRODUCT_ID: drift
+
+permissions:
+  contents: read
+
+jobs:
+  resolve-version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.parse.outputs.version }}
+      major:   ${{ steps.parse.outputs.major }}
+      minor:   ${{ steps.parse.outputs.minor }}
+      patch:   ${{ steps.parse.outputs.patch }}
+      publish: ${{ steps.parse.outputs.publish }}
+    steps:
+      - name: Parse version + publish flag
+        id: parse
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VERSION="${{ inputs.version }}"
+            PUBLISH="${{ inputs.publish_immediately }}"
+          else
+            VERSION="${GITHUB_REF_NAME#v}"
+            PUBLISH="true"
+          fi
+          if ! [[ "$VERSION" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+            echo "Version '$VERSION' is not a strict semver X.Y.Z" >&2
+            exit 1
+          fi
+          echo "version=$VERSION"            >> "$GITHUB_OUTPUT"
+          echo "major=${BASH_REMATCH[1]}"    >> "$GITHUB_OUTPUT"
+          echo "minor=${BASH_REMATCH[2]}"    >> "$GITHUB_OUTPUT"
+          echo "patch=${BASH_REMATCH[3]}"    >> "$GITHUB_OUTPUT"
+          echo "publish=$PUBLISH"            >> "$GITHUB_OUTPUT"
+
+  build-macos:
+    needs: resolve-version
+    runs-on: macos-14
+    outputs:
+      key:  ${{ steps.prepare.outputs.key }}
+      name: ${{ steps.zip.outputs.name }}
+    env:
+      VERSION: ${{ needs.resolve-version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Install Ninja
+        run: brew install ninja
+      - name: Build (VST3 / AU / Standalone)
+        run: |
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDRIFT_VERSION="${VERSION}"
+          cmake --build build --config Release
+
+      - name: Zip plugin bundles
+        id: zip
+        run: |
+          set -euo pipefail
+          NAME="DRIFT-${VERSION}-macos.zip"
+          mkdir -p dist/DRIFT
+          cp -R build/DRIFT_artefacts/Release/VST3/DRIFT.vst3        dist/DRIFT/
+          cp -R build/DRIFT_artefacts/Release/AU/DRIFT.component     dist/DRIFT/
+          cp -R build/DRIFT_artefacts/Release/Standalone/DRIFT.app   dist/DRIFT/
+          # ditto --keepParent preserves bundle structure + xattrs.
+          ditto -c -k --keepParent dist/DRIFT "dist/$NAME"
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare + upload to Moonbase
+        id: prepare
+        env:
+          MOONBASE_API_KEY: ${{ secrets.MOONBASE_API_KEY }}
+        run: |
+          set -euo pipefail
+          RESPONSE=$(curl -sS --fail-with-body -X POST \
+            -H "Api-Key: $MOONBASE_API_KEY" \
+            "https://${MOONBASE_TENANT_HOST}/api/downloads/prepare?contentType=application%2Fzip")
+          KEY=$(echo "$RESPONSE" | jq -er .key)
+          URL=$(echo "$RESPONSE" | jq -er .url)
+          echo "::add-mask::$URL"
+          curl -sS --fail-with-body -X PUT \
+            -H "Content-Type: application/zip" \
+            --data-binary "@dist/${{ steps.zip.outputs.name }}" \
+            "$URL"
+          echo "key=$KEY" >> "$GITHUB_OUTPUT"
+
+  build-windows:
+    needs: resolve-version
+    runs-on: windows-2022
+    outputs:
+      key:  ${{ steps.prepare.outputs.key }}
+      name: ${{ steps.zip.outputs.name }}
+    env:
+      VERSION: ${{ needs.resolve-version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Build (VST3 / Standalone)
+        shell: bash
+        run: |
+          cmake -B build -G "Visual Studio 17 2022" -A x64 -DDRIFT_VERSION="${VERSION}"
+          cmake --build build --config Release
+
+      - name: Zip plugin bundles
+        id: zip
+        shell: bash
+        run: |
+          set -euo pipefail
+          NAME="DRIFT-${VERSION}-windows.zip"
+          mkdir -p dist/DRIFT
+          cp -R "build/DRIFT_artefacts/Release/VST3/DRIFT.vst3"        dist/DRIFT/
+          cp    "build/DRIFT_artefacts/Release/Standalone/DRIFT.exe"   dist/DRIFT/
+          (cd dist && 7z a -tzip "$NAME" DRIFT >/dev/null)
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare + upload to Moonbase
+        id: prepare
+        shell: bash
+        env:
+          MOONBASE_API_KEY: ${{ secrets.MOONBASE_API_KEY }}
+        run: |
+          set -euo pipefail
+          RESPONSE=$(curl -sS --fail-with-body -X POST \
+            -H "Api-Key: $MOONBASE_API_KEY" \
+            "https://${MOONBASE_TENANT_HOST}/api/downloads/prepare?contentType=application%2Fzip")
+          KEY=$(echo "$RESPONSE" | jq -er .key)
+          URL=$(echo "$RESPONSE" | jq -er .url)
+          echo "::add-mask::$URL"
+          curl -sS --fail-with-body -X PUT \
+            -H "Content-Type: application/zip" \
+            --data-binary "@dist/${{ steps.zip.outputs.name }}" \
+            "$URL"
+          echo "key=$KEY" >> "$GITHUB_OUTPUT"
+
+  publish-release:
+    needs: [resolve-version, build-macos, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create release on Moonbase
+        env:
+          MOONBASE_API_KEY: ${{ secrets.MOONBASE_API_KEY }}
+        run: |
+          set -euo pipefail
+          PAYLOAD=$(jq -nc \
+            --argjson major  ${{ needs.resolve-version.outputs.major }} \
+            --argjson minor  ${{ needs.resolve-version.outputs.minor }} \
+            --argjson patch  ${{ needs.resolve-version.outputs.patch }} \
+            --arg     macKey  "${{ needs.build-macos.outputs.key }}" \
+            --arg     macName "${{ needs.build-macos.outputs.name }}" \
+            --arg     winKey  "${{ needs.build-windows.outputs.key }}" \
+            --arg     winName "${{ needs.build-windows.outputs.name }}" \
+            --arg     description "Automated release built from ${GITHUB_REF_NAME} (commit ${GITHUB_SHA::7})." \
+            '{
+              version: { major: $major, minor: $minor, patch: $patch },
+              description: $description,
+              downloads: [
+                { name: $macName, platform: "Mac",     key: $macKey },
+                { name: $winName, platform: "Windows", key: $winKey }
+              ]
+            }')
+          echo "$PAYLOAD" | jq .
+          curl -sS --fail-with-body -X POST \
+            -H "Api-Key: $MOONBASE_API_KEY" \
+            -H "Content-Type: application/json" \
+            -d "$PAYLOAD" \
+            "https://${MOONBASE_TENANT_HOST}/api/products/${MOONBASE_PRODUCT_ID}/releases/new?publishImmediately=${{ needs.resolve-version.outputs.publish }}"
