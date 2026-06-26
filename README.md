@@ -18,6 +18,16 @@ newer [`moonbase_licensing`](https://github.com/Moonbase-sh/moonbase-cpp/tree/ma
 brandable built‑in activation UI, and zero third‑party dependencies (JUCE
 `WebInputStream` transport, vendored `nlohmann/json`, OS‑native RS256 crypto).
 
+![DRIFT activation screen](docs/screenshot-activation.png)
+
+The build produces standard plugin bundles plus a standalone app — no installer:
+
+| Format | Output |
+| --- | --- |
+| VST3 | `build/DRIFT_artefacts/<config>/VST3/DRIFT.vst3` (macOS / Windows / Linux) |
+| Audio Unit | `build/DRIFT_artefacts/<config>/AU/DRIFT.component` (macOS only) |
+| Standalone | `build/DRIFT_artefacts/<config>/Standalone/DRIFT.{app,exe}` (macOS / Windows / Linux) |
+
 ## What it demonstrates
 
 - The `moonbase_licensing` module wired into a plugin via CMake + `juce_add_module`.
@@ -42,7 +52,14 @@ marked with `// [moonbase] REQUIRED` and the rest with `// [drift] decoration`.
 **Build wiring** — the only licensing‑specific lines in `CMakeLists.txt`:
 
 ```cmake
-juce_add_module(external/moonbase-cpp/modules/moonbase_licensing)
+include(FetchContent)
+FetchContent_Declare(moonbase_cpp
+    GIT_REPOSITORY https://github.com/Moonbase-sh/moonbase-cpp.git
+    GIT_TAG        <pinned commit or release tag>
+    SOURCE_SUBDIR  modules)        # populate only — don't add moonbase-cpp's root CMake
+FetchContent_MakeAvailable(moonbase_cpp)
+juce_add_module(${moonbase_cpp_SOURCE_DIR}/modules/moonbase_licensing)
+
 target_link_libraries(DRIFT PRIVATE moonbase_licensing)
 target_compile_definitions(DRIFT PRIVATE JUCE_USE_CURL=0)   # use the module's zero-dep transport
 if(APPLE)
@@ -101,13 +118,13 @@ fonts/logo — is pure DRIFT styling, unrelated to licensing.
 
 ## Build
 
-Requires CMake ≥ 3.22 and a C++17 toolchain. JUCE 8.0.4 is fetched automatically on the
-first configure; the licensing module is a git submodule.
+Requires CMake ≥ 3.22 and a C++17 toolchain. JUCE 8.0.4 **and** the `moonbase_licensing`
+module are both fetched automatically on the first configure (via CMake `FetchContent`),
+so there are no git submodules — a plain clone is the whole setup.
 
 ```bash
-git clone --recurse-submodules <this-repo>
-# or, in an existing clone:
-git submodule update --init --recursive
+git clone <this-repo>
+cd <this-repo>
 
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
@@ -142,6 +159,24 @@ Both scripts auto-pin the macOS SDK to the active Xcode (so JUCE's `juceaide`
 compiles even when newer Command Line Tools SDKs are installed); a raw `cmake`
 invocation may need `DEVELOPER_DIR` / `SDKROOT` set manually.
 
+## End-to-end test
+
+1. Launch the standalone (`scripts/run.sh`). With no stored license the **activation
+   overlay** appears and the plugin is locked — audio output is silent.
+2. Click **Activate online** → your browser opens the Moonbase activation page for the
+   Corino demo tenant.
+3. Sign in / fulfil the activation in the browser.
+4. Within ~1 second the overlay dismisses and audio un‑mutes (a click‑free `LicenseGate`
+   fade).
+5. Quit and relaunch — activation is skipped: the stored license at
+   `~/Library/Application Support/Corino/DRIFT/license.mb` (platform‑appropriate path) is
+   validated on startup.
+6. Re‑open the overlay from the **Manage License** button to inspect license details, or
+   **Deactivate** to release the seat on the server and re‑lock the plugin.
+
+In a DAW, install the plugin (`scripts/install.sh`) and do the same from the VST3 / AU —
+gating is driven by the processor, so it behaves identically with the editor closed.
+
 ## Licensing configuration
 
 Everything lives in [`src/Licensing.h`](src/Licensing.h). It targets the **Corino demo
@@ -150,35 +185,111 @@ tenant** (`corino-demo.moonbase.sh`, product `drift`). The RSA public key is per
 
 To ship against your own tenant or product, swap `endpoint` / `productId` / `publicKey`
 for the values from your Moonbase dashboard. A wrong key/product does **not** break the
-build — activation simply routes to the Welcome/Error screen until corrected.
+build — activation simply routes to the Welcome/Error screen until corrected. The
+validated license is cached at `~/Library/Application Support/Corino/DRIFT/license.mb`
+(platform‑appropriate path), so relaunching skips activation.
 
-Activation flow: launch → the overlay locks the plugin if there's no stored license →
-**Activate online** opens the browser → on success the overlay dismisses and audio
-un‑mutes. The license is cached at `~/Library/Application Support/Corino/DRIFT/license.mb`
-(platform‑appropriate path), so relaunching skips activation. Deactivate from the
-overlay's license‑details screen.
+## The module dependency
 
-## The module submodule
+`moonbase-cpp` is pulled via CMake `FetchContent` (the same mechanism as JUCE) and pinned
+to a specific commit on the module's upstream **`main`** branch
+([PR #14](https://github.com/Moonbase-sh/moonbase-cpp/pull/14) is merged). Only the
+`modules/moonbase_licensing` folder is consumed — `SOURCE_SUBDIR modules` stops
+FetchContent from adding moonbase-cpp's root CMake (and the SDK's OpenSSL/CURL target).
 
-`external/moonbase-cpp` tracks the module's upstream **`main`** branch
-([PR #14](https://github.com/Moonbase-sh/moonbase-cpp/pull/14) is merged) and is
-pinned to a specific commit. To move it to the latest `main`:
+To move to a newer commit (or a release tag once the module ships in one), bump `GIT_TAG`
+in [`CMakeLists.txt`](CMakeLists.txt) and re‑configure:
 
 ```bash
-git submodule update --remote external/moonbase-cpp
-git add external/moonbase-cpp && git commit -m "Bump moonbase-cpp"
+# edit GIT_TAG in CMakeLists.txt, then:
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release   # re-fetches at the new pin
+```
+
+To hack on the module against a local checkout without touching the pin, point
+FetchContent at it:
+
+```bash
+cmake -B build -DFETCHCONTENT_SOURCE_DIR_MOONBASE_CPP=/path/to/moonbase-cpp ...
 ```
 
 ## CI
 
-Two workflows, mirroring corino-halo:
+`ci.yml` runs on every push/PR and builds on macOS (VST3/AU/Standalone), Windows
+(VST3/Standalone) and Linux (VST3/Standalone), uploading the built bundles as workflow
+artifacts. Both JUCE and the licensing module are fetched during configure, so checkout
+needs no submodule step and no token (moonbase-cpp is public).
 
-- **`ci.yml`** — on every push/PR, builds on macOS (VST3/AU/Standalone), Windows
-  (VST3/Standalone) and Linux (VST3/Standalone) and uploads the built bundles as
-  workflow artifacts. moonbase-cpp is public, so the submodule checks out with
-  `submodules: recursive` and **no token**.
-- **`release.yml`** — on a `vX.Y.Z` tag (or manual dispatch), builds, zips the
-  plugin bundles per platform, and publishes them to the Moonbase tenant
-  (`corino-demo.moonbase.sh`, product `drift`) as a new release. Requires a
-  `MOONBASE_API_KEY` repository secret (Merchant API key) and a matching product
-  in the tenant.
+## Releasing
+
+`release.yml` builds the plugin bundles and publishes them straight to the Moonbase tenant
+(`corino-demo.moonbase.sh`, product `drift`) as a new release, following the
+[GitHub Actions product‑release recipe](https://moonbase.sh/docs/guides/github-actions-product-releases/).
+It ships **macOS** (arm64) and **Windows** (x64) and attaches both; Linux is built in CI
+but not published (add another `build-*` job + `downloads` entry to change that).
+
+### One-time setup
+
+1. In the Moonbase tenant dashboard, create a Merchant API key with permission to manage
+   product downloads.
+2. In this repo → **Settings → Secrets and variables → Actions**, add a secret named
+   **`MOONBASE_API_KEY`** containing that key.
+3. Confirm `MOONBASE_TENANT_HOST` / `MOONBASE_PRODUCT_ID` at the top of `release.yml`
+   match the config in [`src/Licensing.h`](src/Licensing.h)
+   (default: `corino-demo.moonbase.sh` / `drift`).
+
+### Cutting a release
+
+```bash
+git tag v1.0.1
+git push origin v1.0.1
+```
+
+The workflow resolves the version from the tag, builds and zips the bundles per platform
+(`ditto --keepParent` on macOS so the bundle structure + xattrs survive), uploads each via
+`POST /api/downloads/prepare` → `PUT`, then publishes a single release with both downloads
+via `POST /api/products/drift/releases/new`. You can also run it manually from the
+**Actions** tab — supply the version (`1.2.3`) and choose whether to publish immediately or
+leave the release as a draft for review in the dashboard.
+
+## Source layout
+
+```
+CMakeLists.txt            # FetchContent JUCE + moonbase_licensing module, juce_add_plugin
+resources/fonts/          # Space Grotesk, Inter, JetBrains Mono
+resources/logo/drift.svg
+scripts/run.sh            # configure + build + launch Standalone (macOS)
+scripts/install.sh        # build + install VST3 (+ AU on macOS), --validate runs auval
+src/
+  PluginProcessor.{h,cpp} # licensing source of truth: ActivationController + atomic gate + LicenseGate
+  PluginEditor.{h,cpp}    # plugin UI + ActivationComponent overlay (Manage License)
+  Licensing.h             # [moonbase] REQUIRED ActivationConfig (endpoint / productId / publicKey)
+  Branding.h              # palette + font names + background painter
+  DriftLookAndFeel.{h,cpp}# bundled-font wiring + custom controls
+  ParamIDs.h              # decorative parameter IDs
+  ui/
+    DriftKnob.{h,cpp}     # custom rotary knob
+    GrainField.{h,cpp}    # animated grain-field visual
+    MiniMeter.{h,cpp}     # footer IN/OUT meter
+```
+
+## Design
+
+DRIFT's visual identity is the cool counterpart to HALO's warm amber: an aqua/teal accent
+suspended in a deep blue‑black field — the "cloud of grains" between reverb, delay and
+synthesis. It's defined in [`src/Branding.h`](src/Branding.h):
+
+- **Background** — charcoal‑blue vertical gradient (`#0e1318` → `#070a0d`) with teal and
+  indigo radial washes.
+- **Accent** — aqua/teal `#5fd4cf` (bright `#9ff0ea`, deep `#2c8f8a`).
+- **Foreground** — cool off‑white `#eef4f5`.
+- **Type** — Space Grotesk (display), JetBrains Mono (technical labels), Inter (body).
+
+The signature element is the animated **grain field** (`src/ui/GrainField.*`), driven
+live by the decorative parameters.
+
+## License
+
+This sample is MIT‑licensed (see [`LICENSE`](LICENSE)). JUCE 8 is licensed separately —
+this project consumes JUCE under the GPLv3 path implicit in `FetchContent`; see JUCE's
+licensing terms. The Moonbase module is MIT‑licensed. Bundled fonts ship under their
+respective SIL Open Font Licenses.
