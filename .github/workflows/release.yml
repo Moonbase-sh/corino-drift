@@ -82,8 +82,6 @@ jobs:
       VERSION: ${{ needs.resolve-version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          submodules: recursive
       - name: Install Ninja
         run: brew install ninja
       - name: Build (VST3 / AU / Standalone)
@@ -132,8 +130,6 @@ jobs:
       VERSION: ${{ needs.resolve-version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          submodules: recursive
       - name: Build (VST3 / Standalone)
         shell: bash
         run: |

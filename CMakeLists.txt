@@ -41,11 +41,20 @@ FetchContent_Declare(JUCE
 FetchContent_MakeAvailable(JUCE)
 
 #==============================================================================
-# [moonbase] REQUIRED: the Moonbase licensing JUCE module. We add ONLY the module
-# folder — NOT moonbase-cpp's root CMakeLists — so we don't drag in the SDK's
-# OpenSSL/CURL interface target. The module is self-contained: native OS crypto +
-# JUCE WebInputStream transport + vendored nlohmann/json, zero third-party deps.
-juce_add_module(${CMAKE_CURRENT_SOURCE_DIR}/external/moonbase-cpp/modules/moonbase_licensing)
+# [moonbase] REQUIRED: the Moonbase licensing JUCE module, fetched (like JUCE and
+# corino-halo) rather than vendored as a git submodule — so a plain `git clone`
+# is the whole setup. SOURCE_SUBDIR points at a directory with no CMakeLists.txt,
+# so FetchContent_MakeAvailable POPULATES the repo but does NOT add_subdirectory
+# moonbase-cpp's root CMake — that root exposes the SDK's OpenSSL/CURL interface
+# target, which we deliberately avoid. We consume ONLY the self-contained module
+# (native OS crypto + JUCE WebInputStream transport + vendored nlohmann/json).
+FetchContent_Declare(moonbase_cpp
+    GIT_REPOSITORY https://github.com/Moonbase-sh/moonbase-cpp.git
+    GIT_TAG        2c434a6662e2878904f3bbff311155a2b4a03d14  # main; PR #14 (the JUCE module) merged
+    GIT_SHALLOW    FALSE        # an arbitrary SHA (not a tag) can't be shallow-fetched reliably
+    SOURCE_SUBDIR  modules)     # no CMakeLists there -> populate only, skip the SDK root CMake
+FetchContent_MakeAvailable(moonbase_cpp)
+juce_add_module(${moonbase_cpp_SOURCE_DIR}/modules/moonbase_licensing)
 
 #==============================================================================
 # The plugin. AU only generates on Apple.
