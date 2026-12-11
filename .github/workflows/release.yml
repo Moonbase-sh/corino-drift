@@ -74,7 +74,7 @@ jobs:
 
   build-macos:
     needs: resolve-version
-    runs-on: macos-14
+    runs-on: macos-latest
     outputs:
       key:  ${{ steps.prepare.outputs.key }}
       name: ${{ steps.zip.outputs.name }}
