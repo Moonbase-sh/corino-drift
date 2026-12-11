@@ -62,9 +62,7 @@ namespace drift
           apvts_ (*this, nullptr, "DRIFT", createParameterLayout()),
           license_ (makeDriftActivationConfig())
     {
-        // [moonbase] REQUIRED: start() loads + validates any stored license on a
-        // background thread and updates licensedFlag() for the audio thread. The
-        // editor shares this controller, so there's nothing to keep in sync.
+        // [moonbase] REQUIRED: load and validate any stored license in the background.
         license_.start();
     }
 
@@ -72,7 +70,7 @@ namespace drift
     void DriftAudioProcessor::prepareToPlay (double sampleRate, int)
     {
         gate_.prepare (sampleRate);
-        gate_.reset (license_.licensedFlag().load()); // no fade-in on the first block if already licensed
+        gate_.reset (license_.licensedFlag().load()); // no fade-in if already licensed
     }
 
     void DriftAudioProcessor::releaseResources() {}
@@ -89,19 +87,14 @@ namespace drift
     {
         juce::ScopedNoDenormals noDenormals;
 
-        // DRIFT is decorative — audio passes straight through. The only "DSP" is the
-        // license gate: [moonbase] REQUIRED. LicenseGate reads the controller's
-        // lock-free flag and fades to silence when unlicensed (back up when licensed),
-        // so activating/deactivating mid-stream doesn't click.
+        // [moonbase] REQUIRED: pass audio through, fading to silence while unlicensed.
         gate_.process (buffer.getArrayOfWritePointers(), buffer.getNumChannels(),
                        buffer.getNumSamples(), license_.licensedFlag().load());
     }
 
     double DriftAudioProcessor::getTailLengthSeconds() const
     {
-        // DRIFT is a decorative pass-through — it produces no tail, so report 0
-        // rather than the (inert) Time knob, which would make hosts render up to
-        // 14 s of trailing silence. A real granular engine would return its tail.
+        // A pass-through has no tail (the Time knob is decorative).
         return 0.0;
     }
 

@@ -7,7 +7,6 @@
 namespace drift
 {
     using ActivationComponent = moonbase::juce_integration::ActivationComponent;
-    using Screen = moonbase::juce_integration::ActivationController::Screen;
 
     DriftAudioProcessorEditor::DriftAudioProcessorEditor (DriftAudioProcessor& p)
         : juce::AudioProcessorEditor (&p),
@@ -16,10 +15,7 @@ namespace drift
     {
         setLookAndFeel (&lnf_);
 
-        // ── [drift] decoration: the branded knobs / grain field / meters below
-        // are pure DRIFT styling and have nothing to do with licensing. The only
-        // licensing-relevant code in this editor is the ActivationComponent block
-        // further down (marked [moonbase] REQUIRED). ──
+        // [drift] decoration: knobs, grain field and meters. Not licensing.
         auto& apvts = processor_.state();
         auto attach = [&] (ui::DriftKnob& knob, const char* id)
         {
@@ -59,40 +55,14 @@ namespace drift
         addAndMakeVisible (inMeter_);
         addAndMakeVisible (outMeter_);
 
-        // ── [moonbase] REQUIRED: the module's brandable activation overlay, SHARING
-        // the processor's controller (one license, no re-sync). Add it (here as a
-        // modal over the editor, added last → painted on top), size it in resized(),
-        // and open it from the Manage License button via appear(). ──
+        // [moonbase] REQUIRED: the activation overlay, sharing the processor's controller.
+        // It shows itself whenever the plugin is locked; Manage License opens it on demand.
         activation_ = std::make_unique<ActivationComponent> (processor_.licensing());
         activation_->onClose = [this] { activation_->dismiss(); };
-        activation_->onActivationChanged = [this] (bool active)
-        {
-            repaint(); // refresh the status dot; the shared controller already updated the gate
-
-            // On first launch, lock behind the modal only if not already licensed;
-            // after that the Manage License button drives it.
-            if (! initialCheckSettled_
-                && activation_->controller().screen() != Screen::Loading)
-            {
-                initialCheckSettled_ = true;
-                if (! active)
-                    activation_->appear();
-            }
-        };
-        addChildComponent (*activation_);
+        activation_->onActivationChanged = [this] (bool) { repaint(); }; // status dot
+        addChildComponent (*activation_); // added last, so it paints on top
 
         setSize (branding::windowWidth, branding::windowHeight);
-
-        // The processor already start()ed the shared controller, so it may have
-        // settled before this editor opened — in which case onActivationChanged
-        // (which only fires on future changes) won't. Reflect the current state now;
-        // if it's still Loading, onActivationChanged handles it when it settles.
-        if (activation_->controller().screen() != Screen::Loading)
-        {
-            initialCheckSettled_ = true;
-            if (! activation_->controller().license().has_value())
-                activation_->appear();
-        }
     }
 
     DriftAudioProcessorEditor::~DriftAudioProcessorEditor()

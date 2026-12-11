@@ -16,7 +16,8 @@ Where HALO integrates the older `juce::OnlineUnlockStatus` **bridge**, DRIFT use
 newer [`moonbase_licensing`](https://github.com/Moonbase-sh/moonbase-cpp/tree/main/modules/moonbase_licensing)
 **JUCE module**: native Moonbase API integration (no `OnlineUnlockStatus`), a
 brandable built‑in activation UI, and zero third‑party dependencies (JUCE
-`WebInputStream` transport, vendored `nlohmann/json`, OS‑native RS256 crypto).
+`WebInputStream` transport, vendored `nlohmann/json`, OS‑native RS256 crypto plus a
+bundled post‑quantum ML‑DSA verifier).
 
 ![DRIFT activation screen](docs/screenshot-activation.png)
 
@@ -52,22 +53,27 @@ marked with `// [moonbase] REQUIRED` and the rest with `// [drift] decoration`.
 **Build wiring** — the only licensing‑specific lines in `CMakeLists.txt`:
 
 ```cmake
+project(DRIFT ... LANGUAGES C CXX)          # C is required: the module's ML-DSA verifier is a .c file
+
 include(FetchContent)
+# ...FetchContent JUCE first...
 FetchContent_Declare(moonbase_cpp
     GIT_REPOSITORY https://github.com/Moonbase-sh/moonbase-cpp.git
-    GIT_TAG        <pinned commit or release tag>
-    SOURCE_SUBDIR  modules)        # populate only — don't add moonbase-cpp's root CMake
-FetchContent_MakeAvailable(moonbase_cpp)
-juce_add_module(${moonbase_cpp_SOURCE_DIR}/modules/moonbase_licensing)
+    GIT_TAG        v4.18.0
+    GIT_SHALLOW    TRUE)
+set(MOONBASE_JUCE_MODULE_ONLY ON)           # add just the module: no SDK target, no OpenSSL/CURL lookups
+FetchContent_MakeAvailable(moonbase_cpp)   # after JUCE
 
+juce_add_plugin(DRIFT ... NEEDS_CURL TRUE)  # Linux: JUCE's HTTPS goes through libcurl (no-op elsewhere)
 target_link_libraries(DRIFT PRIVATE moonbase_licensing)
-target_compile_definitions(DRIFT PRIVATE JUCE_USE_CURL=0)   # use the module's zero-dep transport
-if(APPLE)
-    enable_language(OBJC OBJCXX)   # the module has a Security.framework Obj-C++ unit
-endif()
 ```
 
-No `brew` / `vcpkg` / `apt` packages, no OpenSSL/curl. JUCE 8 only.
+Leave `JUCE_USE_CURL` at its default (the module refuses to build on Linux without it),
+and don't `enable_language(OBJC OBJCXX)`: the module doesn't need it, and on macOS it
+strips JUCE's hidden symbol visibility from every `.mm` file in the plugin.
+
+No `brew` / `vcpkg` packages, no OpenSSL. On Linux, JUCE itself needs libcurl's
+development package for HTTPS.
 
 **Configure** — three required fields (`src/Licensing.h`); everything else on
 `ActivationConfig` is optional branding:
@@ -76,8 +82,12 @@ No `brew` / `vcpkg` / `apt` packages, no OpenSSL/curl. JUCE 8 only.
 ActivationConfig config;
 config.endpoint  = "https://your-tenant.moonbase.sh";  // REQUIRED
 config.productId = "your-product";                      // REQUIRED
-config.publicKey = yourTenantPublicKeyPem;              // REQUIRED
+config.keySet    = yourTenantKeySetJson;                // REQUIRED: https://your-tenant.moonbase.sh/api/key/jwks/licenses
 ```
+
+The key set is your tenant's license keys as a JWK Set. It verifies RS256 and
+post‑quantum ML‑DSA tokens, and keeps validating across key rotations. (The older
+single‑key `config.publicKey` PEM still works in its place.)
 
 **Own the controller in the processor, share it with the editor** — one license,
 and gating that's correct whether or not the editor is open:
@@ -87,10 +97,15 @@ and gating that's correct whether or not the editor is open:
 moonbase::juce_integration::ActivationController license { config };
 license.start();                                  // load + validate any stored license
 
-// In createEditor(): the overlay shares the processor's controller (non-owning).
-auto* editor = new ActivationComponent (processor.license);
-// onClose -> dismiss(); resized() -> setBounds(); Manage button -> appear();
+// In the editor: the overlay shares the processor's controller (non-owning).
+activation = std::make_unique<ActivationComponent> (processor.license);
+activation->onClose = [this] { activation->dismiss(); };
+addChildComponent (*activation);   // added hidden; resized() -> setBounds(); Manage button -> appear()
 ```
+
+The overlay presents itself whenever the plugin is locked (`config.autoPresentOnLock`,
+on by default): when the editor opens without a license, and again if the license is
+lost later. The editor needs no "show it on first launch" logic of its own.
 
 **Gate the audio** off the controller's lock-free flag — no `ChangeListener`:
 
@@ -112,9 +127,10 @@ void processBlock (juce::AudioBuffer<float>& b, ...) override
 ```
 
 `applicationVersion` is auto-filled from `JucePlugin_VersionString` in a plugin, so
-telemetry reports the build version with no wiring. Everything else —
-`DriftLookAndFeel`, `DriftKnob`, `GrainField`, `MiniMeter`, `Branding.h`, the bundled
-fonts/logo — is pure DRIFT styling, unrelated to licensing.
+telemetry and the in‑app **Update available** screen (shown when the license entitles
+the user to a newer release) see the build version with no wiring. Everything else
+(`DriftLookAndFeel`, `DriftKnob`, `GrainField`, `MiniMeter`, `Branding.h`, the bundled
+fonts/logo) is pure DRIFT styling, unrelated to licensing.
 
 ## Build
 
@@ -133,7 +149,8 @@ cmake --build build
 Artefacts land in `build/DRIFT_artefacts/<config>/{VST3,AU,Standalone}/`. There is
 **nothing to `brew` / `vcpkg` / `apt` install** — the module uses OS‑native crypto
 (Security.framework / CNG / system `libcrypto`). On Linux only, install `libssl-dev`
-for `libcrypto` plus the usual JUCE X11/ALSA/FreeType packages (see `.github/workflows/ci.yml`).
+for `libcrypto`, `libcurl4-openssl-dev` for JUCE's HTTPS, plus the usual JUCE
+X11/ALSA/FreeType packages (see `.github/workflows/ci.yml`).
 
 ### Run the standalone
 
@@ -169,7 +186,7 @@ invocation may need `DEVELOPER_DIR` / `SDKROOT` set manually.
 4. Within ~1 second the overlay dismisses and audio un‑mutes (a click‑free `LicenseGate`
    fade).
 5. Quit and relaunch — activation is skipped: the stored license at
-   `~/Library/Application Support/Corino/DRIFT/license.mb` (platform‑appropriate path) is
+   `~/Library/Corino/DRIFT/license.mb` (platform‑appropriate path) is
    validated on startup.
 6. Re‑open the overlay from the **Manage License** button to inspect license details, or
    **Deactivate** to release the seat on the server and re‑lock the plugin.
@@ -180,25 +197,26 @@ gating is driven by the processor, so it behaves identically with the editor clo
 ## Licensing configuration
 
 Everything lives in [`src/Licensing.h`](src/Licensing.h). It targets the **Corino demo
-tenant** (`corino-demo.moonbase.sh`, product `drift`). The RSA public key is per‑*tenant*
-(it signs every product's tokens), so it's the same key HALO embeds.
+tenant** (`corino-demo.moonbase.sh`, product `drift`). The signing keys are per‑*tenant*
+(they sign every product's tokens), so they're the same keys HALO trusts.
 
-To ship against your own tenant or product, swap `endpoint` / `productId` / `publicKey`
-for the values from your Moonbase dashboard. A wrong key/product does **not** break the
+To ship against your own tenant or product, swap `endpoint` / `productId` / `keySet`
+for your own values; the key set is the JSON your tenant serves at
+`https://<tenant>.moonbase.sh/api/key/jwks/licenses`. A wrong key/product does **not** break the
 build — activation simply routes to the Welcome/Error screen until corrected. The
-validated license is cached at `~/Library/Application Support/Corino/DRIFT/license.mb`
+validated license is cached at `~/Library/Corino/DRIFT/license.mb`
 (platform‑appropriate path), so relaunching skips activation.
 
 ## The module dependency
 
 `moonbase-cpp` is pulled via CMake `FetchContent` (the same mechanism as JUCE) and pinned
-to a specific commit on the module's upstream **`main`** branch
-([PR #14](https://github.com/Moonbase-sh/moonbase-cpp/pull/14) is merged). Only the
-`modules/moonbase_licensing` folder is consumed — `SOURCE_SUBDIR modules` stops
-FetchContent from adding moonbase-cpp's root CMake (and the SDK's OpenSSL/CURL target).
+to a release tag ([`v4.18.0`](https://github.com/Moonbase-sh/moonbase-cpp/releases/tag/v4.18.0)).
+`MOONBASE_JUCE_MODULE_ONLY` makes its root CMake add only the `moonbase_licensing` module
+target, skipping the core SDK target and its OpenSSL/CURL lookups, and link
+`juce_animation` into the module so the overlay's transitions run on `juce::Animator`.
 
-To move to a newer commit (or a release tag once the module ships in one), bump `GIT_TAG`
-in [`CMakeLists.txt`](CMakeLists.txt) and re‑configure:
+To move to a newer release, bump `GIT_TAG` in [`CMakeLists.txt`](CMakeLists.txt) and
+re‑configure:
 
 ```bash
 # edit GIT_TAG in CMakeLists.txt, then:
@@ -262,7 +280,7 @@ scripts/install.sh        # build + install VST3 (+ AU on macOS), --validate run
 src/
   PluginProcessor.{h,cpp} # licensing source of truth: ActivationController + atomic gate + LicenseGate
   PluginEditor.{h,cpp}    # plugin UI + ActivationComponent overlay (Manage License)
-  Licensing.h             # [moonbase] REQUIRED ActivationConfig (endpoint / productId / publicKey)
+  Licensing.h             # [moonbase] REQUIRED ActivationConfig (endpoint / productId / keySet)
   Branding.h              # palette + font names + background painter
   DriftLookAndFeel.{h,cpp}# bundled-font wiring + custom controls
   ParamIDs.h              # decorative parameter IDs

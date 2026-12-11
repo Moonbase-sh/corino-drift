@@ -5,15 +5,9 @@
 
 namespace drift
 {
-    // DRIFT is a decorative reference plugin: the parameters are real and
-    // automatable but do not process audio. Audio passes through untouched while
-    // licensed, and fades to silence when not — the audible demonstration of the
-    // Moonbase licensing module.
-    //
-    // The processor OWNS the licensing controller (so gating is correct even when
-    // no editor is open); the editor shares that same controller, so there is one
-    // license and no hand-rolled re-sync. The audio thread reads the controller's
-    // lock-free licensedFlag() through a click-free LicenseGate.
+    // A decorative pass-through: audio plays while licensed and fades to silence
+    // when not. The processor owns the licensing controller, so gating works with
+    // the editor closed; the editor shares it.
     class DriftAudioProcessor : public juce::AudioProcessor
     {
     public:
@@ -45,17 +39,16 @@ namespace drift
         //== DRIFT-specific ====================================================
         juce::AudioProcessorValueTreeState& state() noexcept { return apvts_; }
 
-        // The licensing source of truth; the editor's ActivationComponent shares it.
+        // Shared with the editor's activation overlay.
         moonbase::juce_integration::ActivationController& licensing() noexcept { return license_; }
 
     private:
         static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
 
-        // [drift] decoration: the (inert) parameters that drive the UI.
+        // [drift] decoration: inert parameters that drive the UI.
         juce::AudioProcessorValueTreeState apvts_;
 
-        // [moonbase] REQUIRED: the licensing controller (source of truth, shared with
-        // the editor) + a click-free gate driven by its lock-free licensedFlag().
+        // [moonbase] REQUIRED: the licensing controller and a click-free audio gate.
         moonbase::juce_integration::ActivationController license_;
         moonbase::juce_integration::LicenseGate gate_;
 
