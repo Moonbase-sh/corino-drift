@@ -1,18 +1,12 @@
 cmake_minimum_required(VERSION 3.22)
 
-# Overridable at configure time so releases carry the tag's version into the
-# actual bundle (the release workflow passes -DDRIFT_VERSION=<tag>). It feeds
-# project() -> PROJECT_VERSION -> juce_add_plugin VERSION -> JucePlugin_VersionString.
+# The release workflow passes -DDRIFT_VERSION=<tag>, which becomes JucePlugin_VersionString.
 set(DRIFT_VERSION "1.0.0" CACHE STRING "DRIFT version (major.minor.patch)")
 
+# [moonbase] REQUIRED: C, for the module's bundled ML-DSA verifier (a .c file).
+# Don't enable OBJC/OBJCXX: it isn't needed, and it strips JUCE's hidden symbol
+# visibility from every .mm file in the plugin.
 project(DRIFT VERSION ${DRIFT_VERSION} LANGUAGES C CXX)
-
-# [moonbase] REQUIRED (macOS): the moonbase_licensing module ships an Objective-C++
-# translation unit (moonbase_licensing.mm) for its Security.framework crypto backend,
-# so Apple builds need the Obj-C / Obj-C++ languages enabled.
-if(APPLE)
-    enable_language(OBJC OBJCXX)
-endif()
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -30,9 +24,7 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 #==============================================================================
-# JUCE 8 via FetchContent (matches the moonbase_licensing module + corino-halo).
-# Must be made available BEFORE juce_add_module — the module registration calls
-# juce_add_module(), which needs JUCE's CMake API loaded.
+# JUCE 8. Must come before moonbase-cpp, which registers its module with juce_add_module().
 include(FetchContent)
 FetchContent_Declare(JUCE
     GIT_REPOSITORY https://github.com/juce-framework/JUCE.git
@@ -41,20 +33,14 @@ FetchContent_Declare(JUCE
 FetchContent_MakeAvailable(JUCE)
 
 #==============================================================================
-# [moonbase] REQUIRED: the Moonbase licensing JUCE module, fetched (like JUCE and
-# corino-halo) rather than vendored as a git submodule — so a plain `git clone`
-# is the whole setup. SOURCE_SUBDIR points at a directory with no CMakeLists.txt,
-# so FetchContent_MakeAvailable POPULATES the repo but does NOT add_subdirectory
-# moonbase-cpp's root CMake — that root exposes the SDK's OpenSSL/CURL interface
-# target, which we deliberately avoid. We consume ONLY the self-contained module
-# (native OS crypto + JUCE WebInputStream transport + vendored nlohmann/json).
+# [moonbase] REQUIRED: the licensing module. MOONBASE_JUCE_MODULE_ONLY adds just the
+# moonbase_licensing target (no core SDK, no OpenSSL/CURL lookups).
 FetchContent_Declare(moonbase_cpp
     GIT_REPOSITORY https://github.com/Moonbase-sh/moonbase-cpp.git
-    GIT_TAG        2c434a6662e2878904f3bbff311155a2b4a03d14  # main; PR #14 (the JUCE module) merged
-    GIT_SHALLOW    FALSE        # an arbitrary SHA (not a tag) can't be shallow-fetched reliably
-    SOURCE_SUBDIR  modules)     # no CMakeLists there -> populate only, skip the SDK root CMake
+    GIT_TAG        v4.18.0
+    GIT_SHALLOW    TRUE)
+set(MOONBASE_JUCE_MODULE_ONLY ON)
 FetchContent_MakeAvailable(moonbase_cpp)
-juce_add_module(${moonbase_cpp_SOURCE_DIR}/modules/moonbase_licensing)
 
 #==============================================================================
 # The plugin. AU only generates on Apple.
@@ -77,14 +63,13 @@ juce_add_plugin(DRIFT
     IS_MIDI_EFFECT            FALSE
     EDITOR_WANTS_KEYBOARD_FOCUS FALSE
     COPY_PLUGIN_AFTER_BUILD   TRUE
+    NEEDS_CURL                TRUE      # [moonbase] REQUIRED on Linux, where JUCE does HTTPS through libcurl
     VST3_CATEGORIES           Fx
     AU_MAIN_TYPE              kAudioUnitType_Effect
     VERSION                   "${PROJECT_VERSION}")
 
-# [drift] decoration: bundled typefaces + brand mark -> BinaryData:: (a separate
-# namespace from the module's own vendored assets, so there is no collision). The
-# data target must be position-independent so it can link into the shared VST3 / AU.
-# None of this is needed for licensing.
+# [drift] decoration: bundled fonts + logo, compiled position-independent so they
+# can link into the shared VST3 / AU.
 juce_add_binary_data(DriftAssets SOURCES
     resources/fonts/SpaceGrotesk-Variable.ttf
     resources/fonts/Inter-Variable.ttf
@@ -102,17 +87,18 @@ target_sources(DRIFT PRIVATE
 
 target_include_directories(DRIFT PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
+# [moonbase] REQUIRED: leave JUCE_USE_CURL on (the default). The module won't build
+# on Linux without it.
 target_compile_definitions(DRIFT PRIVATE
-    JUCE_USE_CURL=0             # [moonbase] REQUIRED: the module ships its own JUCE WebInputStream transport
     JUCE_WEB_BROWSER=0          # [drift] we have no WebBrowserComponent
     JUCE_VST3_CAN_REPLACE_VST2=0
     JUCE_REPORT_APP_USAGE=0)
 
 target_link_libraries(DRIFT PRIVATE
-    moonbase_licensing                  # [moonbase] REQUIRED: brings juce_core/events/data_structures/graphics/gui_basics/animation transitively
-    juce::juce_audio_processors         # [moonbase] also lights up host/format telemetry in the module
+    moonbase_licensing                  # [moonbase] REQUIRED
+    juce::juce_audio_processors         # [moonbase] enables host/format telemetry in the module
     DriftAssets                         # [drift] bundled fonts + logo
-    juce::juce_audio_utils              # [drift] plugin editor conveniences
+    juce::juce_audio_utils              # [drift]
     juce::juce_gui_extra                # [drift]
     juce::juce_recommended_config_flags
     juce::juce_recommended_warning_flags

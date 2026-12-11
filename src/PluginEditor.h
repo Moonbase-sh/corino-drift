@@ -15,10 +15,7 @@ namespace drift
 {
     class DriftAudioProcessor;
 
-    // The branded plugin face: DRIFT header, the animated grain field, the
-    // (decorative) parameter knobs, and a "Manage License" button that opens the
-    // module's built-in activation overlay. The overlay is the module's
-    // ActivationComponent — we don't hand-build the activation UI.
+    // The plugin UI, plus the module's activation overlay (opened from Manage License).
     class DriftAudioProcessorEditor : public juce::AudioProcessorEditor
     {
     public:
@@ -53,7 +50,6 @@ namespace drift
         std::unique_ptr<ButtonAttachment> freezeAtt_;
 
         std::unique_ptr<moonbase::juce_integration::ActivationComponent> activation_;
-        bool initialCheckSettled_ = false;
 
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (DriftAudioProcessorEditor)
     };
